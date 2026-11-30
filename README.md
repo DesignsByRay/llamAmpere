@@ -1,227 +1,171 @@
-# llamAmpere
+# Flash-Next on two or three cards: per-device expert tables for a layer split
 
-llamAmpere is based on mainline llama.cpp (v1.0), tuned for NVIDIA RTX 30-series Ampere cards. With 1.0 we prioritize keeping up with mainline. It includes TheTom TurboQuant work, credited below.
+> **AI-assisted work.** The code on these branches was written with an AI coding assistant (Claude Code), which also ran the builds and tests on my machine. I directed the work and reviewed the results. Every commit carries a `Co-Authored-By` line that says so.
 
-It runs Qwen3.8 models, including Qwen3.8-27B with its built-in MTP draft head (a small helper that guesses several words ahead so the model writes faster) and Qwen3.8 Flash-Next.
+This page replaces the project README on this branch only. The original llamAmpere README is unchanged in [README-llamAmpere.md](README-llamAmpere.md).
 
-## What's new in v0.7.2.1
+Upstream pull request: [JakeATX/llamAmpere#150](https://github.com/JakeATX/llamAmpere/pull/150), opened from `multi-gpu-device-tables-pr`. Upstream issue: [JakeATX/llamAmpere#123](https://github.com/JakeATX/llamAmpere/issues/123).
 
-- 8 GB cards read prompts faster: `--preset 8dense` now reads prompts in batches of 512 tokens and still starts at the full 204,800-token context. A cold 99,984-token prompt reads at 507.4 tokens/s instead of 441.8 (+14.8%, 8 GB file, RTX 3090 limited to a 3070's memory); on a real RTX 3070 (PCIe 3.0 x16 host) at 256.8 instead of 205.1 (+25%), with the same writing speed (35.70 vs 35.72 tokens/s, 6 seeds) and a 7,657 MiB peak at a 204,640-token fill. [Release notes](docs/llamampere-v0.7.2.1/RELEASE_NOTES.md).
-- 8 GB cards keep a prompt cache (RAM and disk) and warm the next turn after each reply: switching back to an 11.6K-token chat, or resending after a server restart, waits about 0.5 to 1.9 s for the first token instead of about 17 to 18 s, and a 100K-token chat comes back in 0.89 s instead of 225 s (RTX 3090 Ti / 3090 limited to a 3070's memory). Turn off with `--cache-ram 0`, `--no-cache-disk` or `--no-warm-prefill`.
-- The Windows zip is built from the release tag again (v0.7.2 needed a one-line link fix on top), and the MTP drafter no longer prints a "verify reserve skipped" warning at every memory reserve. 24dense, 12dense and 10dense are unchanged.
+## Branches
 
-## What's new in v0.7.2
+| Branch | Base | What it is |
+|---|---|---|
+| `multi-gpu-device-tables-pr` | upstream `main` at `27025089a` (#147) | Current work, 12 commits. The branch of pull request #150. |
+| `multi-gpu-device-tables` | v0.6.4 (`a5d8684`) | The first version. Kept for reference. |
 
-- Small MoE models stay on the card: Mellum2.1-12B-A2.5B-Thinking IQ3_XS writes 155.1 tokens/s with default flags (v0.7.1: 10.8, RTX 3090, 8,072-token prompt). Flash-Next no longer drops to 0.63 tokens/s when there is too little RAM to pin its experts (89.82 in the same state). [Release notes](docs/llamampere-v0.7.2/RELEASE_NOTES.md).
-- Thinking replies keep room for the answer, a second user no longer forces a full prompt re-read (`-np 2`, 28,301-token follow-up: 0.6 s instead of 17.9 s), and earlier requests no longer change later replies. 27B and Flash-Next speed is the same as v0.7.1.
+Older branches on this fork (`multi-gpu-device-tables-main`, `repro/side-stream-input-keep`) are from the v0.7.2 base and are superseded by the branch above.
 
-## What's new in v0.7.1
+## Purpose
 
-- Faster for one user on 24 GB cards: `--preset 24dense` with one slot writes 115.6 tokens/s at a 98,766-token prompt (v0.7.0.1: 99.8, RTX 3090, P76 AI4 model, +15.8%) and 138.8 at 8,000 (v0.7.0.1: 123.1).
-- The 8 GB model: `--preset 8dense` runs [the 8 GB file](https://huggingface.co/jakeatx/qwen3.8-27b-Swift1.5-Uncensored-ATX-AI2-8GB) with the small `mtp-dm.gguf` MTP drafter and mb-MTP on, at a 204,800-token default context: 41.4 tokens/s at a 99,984-token prompt on an RTX 3070 in a PCIe 4.0 x16 host (v0.7.0.1 with the same settings: 39.6). On a PCIe 3.0 x16 host the same card measured 35.7 with v0.7.2 and v0.7.2.1 (see the PCIe note under Quick start). Prompt reading and writing are faster on the small-card weight types. [Release notes](docs/llamampere-v0.7.1/RELEASE_NOTES.md).
-- Claude Code works with Qwen3.8 (before, every request failed with HTTP 500). A Linux build for Ubuntu 22.04 and newer comes with the release; a Windows build (made by CI, not yet run on a GPU by us) follows on the release page.
+Flash-Next's device expert tables work on one card only. This branch makes them work per card when the model is split by layer (`-sm layer`, the default). Each card holds the experts of the layers it runs. One-card behaviour is unchanged.
 
-## What's new in v0.7.0.1
+What that buys depends on whether the whole model fits on the cards:
 
-- Fix: the 10 GB headed preset (`--preset 10dense`) failed to start on RTX 3080 cards. [Release notes](docs/llamampere-v0.7.0.1/RELEASE_NOTES.md).
+- **It does not fit** (AI3 on two 24 GB cards): stock `main` runs on host experts and writes under 1 token/s. This branch writes about 88.
+- **It fits** (AI3 or AI4 on three 24 GB cards): stock `main` places everything on the cards itself. This branch writes 13 to 18% faster and loads in about half the time. It reads the prompt 15% faster for AI3 and 8% slower for AI4.
 
-## What's new in v0.7
+## How it works
 
-- Built on mainline llama.cpp v1.0, with card presets for Swift 1.5 Qwen3.8-27B: `--preset 24dense`, `12dense`, `10dense` and `8dense` pick the context length, memory settings and sampling for each card size. The 24 GB, 12 GB and 10 GB models ship with this release; the 8 GB model file comes in v0.7.1. [Release notes](docs/llamampere-v0.7/RELEASE_NOTES.md).
+Flash-Next is a mixture-of-experts model: 512 experts per layer, of which a few are used per token. The experts are too large to treat like ordinary weights (43 GiB for AI3, 54 GiB for AI4), so the engine keeps them in host memory and holds a cached subset on the GPU, with a small "device table" per expert tensor that tells the GPU kernels where each cached expert is. Upstream builds those tables for one GPU.
 
-## What's new in v0.6.4
+With a layer split each card runs a block of layers (17 / 16 / 15 on three cards here). This branch:
 
-- Fix: Flash-Next ran out of memory or stalled on machines with two or more NVIDIA cards, or on a card that another program was already using (#96). v0.6.4 runs Flash-Next on one card, the one with the most free memory (`--device` picks another); splitting it across two cards is not supported yet. On a busy card with less than 8 GiB free, the launcher uses the memory planner, which runs but is slow. One idle card: unchanged. [Release notes](docs/llamampere-v0.6.4/RELEASE_NOTES.md).
+1. sends each expert to the card that runs its layer, instead of to the first card;
+2. builds one set of device tables per card, sized to that card's free memory;
+3. lets the prompt-reading graphs take experts that are already on the card by a copy on the device instead of an upload from host memory, and runs the large expert operations on the layer's own card;
+4. when a card is short of memory, reads the prompt in smaller chunks instead of failing the request or borrowing from the expert cache;
+5. keeps the drafter working on a split.
 
-## What's new in v0.6.3.11
+On three 24 GB cards all AI3 experts end up resident on the cards, so no expert has to be fetched from host memory while writing. On two cards about 11 GiB of AI3's experts stay in host memory and are served through the cache.
 
-- Fix: faster first token on short follow-up messages (up to 256 new tokens) after a long first message, on Flash-Next. Longer follow-ups are unchanged. [Release notes](docs/llamampere-v0.6.3.11/RELEASE_NOTES.md).
+## Results on `main` at `27025089a`
 
-## What's new in v0.6.3.10
+One prompt of about 86,000 tokens, 1,024 tokens written, 3 runs per row unless noted. Writing / prompt reading in tokens/s. "Stock" = upstream `main`, "branch" = `multi-gpu-device-tables-pr`, both built the same way.
 
-- Fix: slow first token on short follow-up messages after a long conversation. [Release notes](docs/llamampere-v0.6.3.10/RELEASE_NOTES.md).
+| Setup | Stock | Branch | Load, stock / branch |
+|---|---|---|---|
+| AI3, 3 cards | 76.7 / 1,796 | 90.6 / 2,089 | 26.4 s / 13.7 s |
+| AI3, 3 cards, answer reserve off | 90.4 / 1,799 | 102.1 / 2,064 | |
+| AI3, 3 cards, no drafter | not run | 70.5 / 2,241 | |
+| AI3, 2 cards, cache reserve 3072 | 0.62 / 223 (1 run) | 87.8 / 1,320 | 20.3 s / 13.7 s |
+| AI3, 2 cards, default cache reserve | | 93.8 / 413 | |
+| AI4, 3 cards, cache reserve 3072 | 63.0 / 1,644 | 74.2 / 1,513 | 30.0 s / 14.7 s |
+| AI4, 3 cards, default cache reserve | | 79.5 / 1,007 (one run at 351) | |
+| AI3, one card, cache auto-size off | 49.8 / 2,452 | 48.8 / 2,465 | 13.2 s / 13.2 s |
 
-## What's new in v0.6.3.9
+- A second set of 3 runs on the AI3 3-card row: stock 78.4 / 1,804, branch 92.9 / 2,080.
+- With the drafter on, single runs move by several tokens/s (draft acceptance 44 to 64%).
+- Draft acceptance per run on the AI3 3-card row: branch 44 / 54 / 59%, stock 50 / 49 / 51%. With the answer reserve off: branch 64 / 61 / 59%, stock 60 / 63 / 62%.
+- The two-card stock run took 34 minutes for one request. Its log says "MoE placement: experts do not fit on the GPU at ctx 131072 (-3236 MiB left): expert arena placement kept", then "it runs on host experts".
+- For AI3 and AI4 on three cards the stock log says "all experts, weights and KV at ctx 131072 fit on the GPU ... stock GPU placement, expert arena and MoE cache off". AI4 fits with 841 MiB to spare.
 
-- Flash-Next on native Windows builds (MSVC + CUDA) can use the fast card-side expert tables, which were Linux-only. The contributor measured 0.26 -> 60 tokens/s on code on an RTX 3090 with 64 GB RAM. Thanks to huhichao (#98). We have no Windows machine: built and tested under MinGW/Wine, a CPU-only build that cannot compile the CUDA and MSVC parts; Windows speed figures are from the contributor. Linux is unchanged. [Release notes](docs/llamampere-v0.6.3.9/RELEASE_NOTES.md).
+**30-minute mixed run, AI3 on 3 cards, default settings:** 103 requests, 0 failed, 0 empty answers.
 
-## What's new in v0.6.3.8
+| Request type | Count | Writing tok/s, first half / second half | Min / median / max |
+|---|---|---|---|
+| Short prompt | 50 | 135.3 / 132.1 | 84.1 / 132.7 / 186.0 |
+| 20K-token prompt | 35 | 96.2 / 94.4 | 85.9 / 95.0 / 110.7 |
+| 86K-token prompt | 18 | 89.4 / 88.9 | 78.7 / 89.2 / 105.1 |
 
-- The DFlash2 drafter on dense Swift 1.5 27B writes about 3.4 times faster (27 -> 93 tokens/s at temperature 1.0 on an RTX 3090 Ti, 100K prompt). A mixing step in the drafter ran twice per layer; it now runs once. The big model still checks every guess, so output quality is unchanged. MTP and Flash-Next are not affected. [Release notes](docs/llamampere-v0.6.3.8/RELEASE_NOTES.md).
+**Turn test, AI3 on 3 cards** (a 15,400-token conversation continued over 8 turns; every second reply is sent back edited):
 
-## What's new in v0.6.3.6
+| Settings | First read of 15.4K tokens | Plain turn, time before writing | After an edited reply |
+|---|---|---|---|
+| Default | 25.8 s | 2.5 s | 7,783 tokens re-read, 6.4 s |
+| `LLAMA_MOE_CACHE_RELEASE_PROMPT=0`, `LLAMA_SJKVARN_EXACT_CKPT=1`, `LLAMA_SJKVARN_EXACT_MAX_TOKENS=200000` | 24.9 s | 0.14 s | 150 tokens re-read, 0.45 s |
 
-- Flash-Next runs AI4, a four-bit AI+ model file, [qwen3.8-flash-next-Swift1.5-ATX-AI4](https://huggingface.co/jakeatx/qwen3.8-flash-next-Swift1.5-ATX-AI4) (84.97 GiB, closer to the Swift-Q8 reference than UD-IQ4_XS). Not recommended on 64 GB RAM machines unless you pin a large share of experts on the GPU and move the backup copies out of VRAM to cut RAM use.
-- Fixes the Linux build failure with Clang and some other compilers (#98). Saved prompt caches are keyed by expert-routing and GGML_ settings. [Release notes](docs/llamampere-v0.6.3.6/RELEASE_NOTES.md).
+The re-read after an edited reply is upstream behaviour (one card does the same); the 2.5 s on a plain turn belongs to the split, see "Known issues".
 
-## What's new in v0.6.3.5
+## Test setup
 
-- Flash-Next leaves more temporary card memory for long prompts on small cards. Explicit memory settings still win. [Release notes and hardware limits](docs/llamampere-v0.6.3.5/RELEASE_NOTES.md).
+- Windows 11 Pro, Threadripper 9970X (32 cores), 128 GB RAM. 3x RTX 3090 (24 GB each); card 0 also drives the display.
+- GPU clocks locked for every benchmark: `nvidia-smi -lgc 1800,1965`. Power limit 330 W per card. NVIDIA "CUDA - Sysmem Fallback Policy": Prefer No Sysmem Fallback.
+- Model files on an NVMe drive. AI3: `jakeatx/qwen3.8-flash-next-Swift1.5-ATX-AI3`; AI4: the AI4 file of the same family; drafter `mtp-Swift-Qwen3.8-Flash-Next-GSQ-RCO-Q2S-B.gguf`; expert profile `data/moe/flash-next-experts.strp`.
+- Build: MSVC 14.50, CUDA 13.3, Ninja, Release, `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DGGML_CCACHE=OFF`.
 
-## What's new in v0.6.3.3
+### Launch commands
 
-- Small cards use memory-bounded prompt passes and shorter prompt-tail chunks by default. Normally free 24 GB cards keep their previous plan.
-- Fixes Windows private model mappings and MSVC atomics (#94, #93, #82). Linux launchers count physical performance cores on hybrid Intel CPUs.
-- Adds CPU expert-split diagnostics and `--moe-cpu-share` for troubleshooting (#88). [Release notes and hardware limits](docs/llamampere-v0.6.3.3/RELEASE_NOTES.md).
+Environment for every run: the variables from `data/moe/flash-next.env`, and `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
 
-## What's new in v0.6.3.2
+Branch, 3 cards (base command):
 
-- Fixes a Flash-Next crash when a follow-up request reuses a cached prompt with shared experts on a side stream (#88).
-- Fixes Windows model loading, Windows build errors, and reads from large expert overlays (#82). [Release notes](docs/llamampere-v0.6.3.2/RELEASE_NOTES.md).
-
-## What's new in v0.6.3.1
-
-- Flash-Next leaves more temporary card memory on 24 GB cards and handles `--parallel` startup. Unsupported Flash-Next tensor split now gives a clear error.
-- Small cards keep 32K prompt passes, with a 4096-token microbatch to avoid a measured prompt fallback. Adaptive prompt passes remain opt-in. [Release notes](docs/llamampere-v0.6.3.1/RELEASE_NOTES.md).
-
-## What's new in v0.6.3
-
-- **New Flash-Next model file, [qwen3.8-flash-next-Swift1.5-ATX-AI3](https://huggingface.co/jakeatx/qwen3.8-flash-next-Swift1.5-ATX-AI3):** 80.11 GB (74.61 GiB), compared with 75.97 GB for IQ3_XXS. On an RTX 3090 with ample system RAM, this file wrote 121–125 tokens/s across coding, agentic and RAG tasks. These are observations on the new file, not a same-engine comparison with the standard file. [Measured results and limits](docs/llamampere-v0.6.3/RELEASE_NOTES.md).
-- The expert kernels our speed tests use are now on by default; whole-file page read-ahead when the model fits in RAM.
-
-## What's new in v0.6.1
-
-- **Faster Flash-Next:** about 3% faster writing and prompt reading than v0.6 on an RTX 3090 Ti (113.15 vs 109.65 writing tokens/s, 2,751 vs 2,672 prompt tokens/s, 100K prompt; one-seed observation), and room for more experts on the card. Fixes the 12 GB startup crash. [v0.6.1 release notes](docs/llamampere-v0.6.1/RELEASE_NOTES.md).
-
-## What's new in v0.6
-
-- **mb-MTP is on by default** with the MTP draft head: more guessed words are kept, so writing is faster (`--no-spec-mb-mtp` gives exact sampling).
-- **Faster prompt reading on Swift 1.5 27B** (+5.3% at 100K tokens) with the same output.
-- **AI+ model file for Swift 1.5 27B**, our own weight format for Ampere and newer cards: 14.4 GB, 10.4% lower KL (a measure of drift from the full-precision model) than IQ4_XS-M. Older AI+ files no longer load.
-- **Qwen3.8 Flash-Next** support: experts split between the card and RAM, with `--kv-gpu-tokens N` to keep only part of the context memory on the card.
-
-Details, speed tables and everything older: [v0.6 release notes](docs/llamampere-v0.6/RELEASE_NOTES.md).
-
-
-## Quick start
-
-**Let your coding agent set it up:** paste this into Claude Code, Codex, Cursor or Copilot: *"Set up llamAmpere on this PC for me: https://github.com/JakeATX/llamAmpere - follow docs/AI_SETUP.md in that repository. Ask me before you install system packages or use sudo."* ([what it does](docs/AI_SETUP.md))
-
-### Quick start: Inkling 2 Mini
-
-Download the release for your system from [Releases](https://github.com/JakeATX/llamAmpere/releases) (Linux tar or
-Windows zip, RTX 30-series, NVIDIA driver R550 or newer) and the model files from Hugging Face.
-
-**24 GB cards** ([jakeatx/Inkling-2-Mini-ATX-GGUF](https://huggingface.co/jakeatx/Inkling-2-Mini-ATX-GGUF)): put the
-model and the drafter `Inkling-2-Mini-ATX-Drafter-Q8_0.gguf` in the same folder. `--preset 24ink` finds the drafter beside
-the model (with `-hf` it fetches it from the same repo); without it decode is much slower, and startup prints a warning
-with the fix. Add `--mmproj mmproj-Inkling-2-Mini-F16.gguf` for images.
-
-```bash
-# Linux
-./llama-server --preset 24ink -m /path/to/Inkling-2-Mini-ATX-NVFP4Q8-5.4bpw.gguf -md /path/to/Inkling-2-Mini-ATX-Drafter-Q8_0.gguf
+```
+llama-server -m <AI3 first shard> -md <MTP drafter> --moe-profile data/moe/flash-next-experts.strp -ctk sjkvarn4 -ctv sjkvarn4 --moe-skip -ngl 999 -fa on -b 131072 -ub 8192 --fit off --moe-arena on --moe-cache on --ctx-checkpoints 4 -c 131072 -t 8 -tb 8 --parallel 1 --spec-type draft-mtp-adaptive --spec-draft-n-min-adaptive 3 --spec-draft-n-max 4 --moe-skip off
 ```
 
-```bat
-:: Windows
-llama-server.exe --preset 24ink -m C:\models\Inkling-2-Mini-ATX-NVFP4Q8-5.4bpw.gguf -md C:\models\Inkling-2-Mini-ATX-Drafter-Q8_0.gguf
-```
+| Name in the table | Change to the base command |
+|---|---|
+| stock | stock build; leave out `--fit off --moe-arena on --moe-cache on` |
+| answer reserve off | add `--reasoning-answer-reserve 0` |
+| 2 cards | add `--device CUDA1,CUDA2` |
+| cache reserve 3072 | environment `GGML_CUDA_MOE_CACHE_RESERVE_MB=3072` |
+| AI4 | `-m <AI4 first shard>` |
+| no drafter | leave out `-md`, use `--spec-type none` |
+| one card | add `--device CUDA1`, use `-c 110592`, leave out the final `--moe-skip off`, keep `--fit off --moe-arena on --moe-cache on` on both builds |
+| cache auto-size off | environment `LLAMA_MOE_CACHE_AUTO=0` |
 
-**8, 10 and 12 GB cards**
-([jakeatx/Inkling-2-Mini-ATX-SmallCard-GGUF](https://huggingface.co/jakeatx/Inkling-2-Mini-ATX-SmallCard-GGUF)): the
-experts stay in system RAM with a VRAM cache, so plan for at least the model file size in free RAM and a PCIe 4.0 x16
-slot. These presets run without the drafter (it measured slower on small cards).
+Repeatable settings (identical-output tests): the base command with `--spec-type draft-mtp --spec-draft-n-max 3 --moe-skip off --moe-skip-budget 0 --moe-skip-rank-floor 0 --no-spec-mb-mtp --no-moe-cpu-split` in place of its last four options, and `LLAMA_MOE_BANK_DET=1`, `GGML_MOE_CACHE_DET=1` in the environment. Requests at temperature 0 with logprobs, 256 tokens.
 
-```bash
-llama-server --preset 12ink -m /path/to/Inkling-2-Mini-ATX-12GB-4.2bpw.gguf
-llama-server --preset 10ink -m /path/to/Inkling-2-Mini-ATX-8GB-10GB-3.7bpw.gguf
-llama-server --preset 8ink  -m /path/to/Inkling-2-Mini-ATX-8GB-10GB-3.7bpw.gguf
-```
+### Settings that change the numbers
 
-On Windows use `llama-server.exe` with the same flags. Speeds and quality are in the release notes of each release.
+- **Expert cache reserve (`GGML_CUDA_MOE_CACHE_RESERVE_MB`).** On a setup where the experts do not all fit on the cards (two cards, AI4), set it to 3072. With the default the prompt scratch does not fit and long prompts are read in small chunks (two cards 413 tokens/s instead of 1,320). Environment variable only. The branch does not change the default.
+- **Answer reserve (`--reasoning-answer-reserve`, on by default).** The server closes the thinking block when half the token budget is used; draft acceptance and writing speed are lower with it, on stock builds too. Numbers measured on v0.6.4 compare with the "answer reserve off" rows.
+- **One-card cache auto-size (new in `main`, not from this branch).** With `-ub 8192` and the drafter on, one-card Flash-Next writes 15.5 tokens/s and reads the 86K prompt at 245 tokens/s on stock `main`: the auto-size reserves 1.9 MiB per ubatch row above 512 (14,592 MiB), which leaves the expert cache about 0.5 GB. `LLAMA_MOE_CACHE_AUTO=0` gives 49.8 / 2,452. The one-card rows and one-card references here were made with it off.
 
-### Quick start: pick your card
+## Correctness
 
-Card presets assume a display is attached and reserve 1,024 MiB of GPU memory, except 8dense, which is headless-only and reserves 500 MiB. The reserve comes off the card's total memory (a 10 GB card stays at or under 9,216 MiB headed); memory already in use, such as a desktop, counts toward it. An explicit `--fit-target` keeps its free-memory meaning. `8dense headed` prints a note and uses the same headless settings. Append `headless` (`--preset 12dense headless`) or use `12dense-headless` for a 500 MiB margin on 10dense, 12dense, and 24dense. Headed defaults are 180,224 tokens for 10dense and 196,608 for 12dense, with CUDA graphs off for headed 12dense. Headless defaults remain 212,992 for 10dense, 262,144 for 12dense, and 204,800 for 8dense (with `mtp-dm.gguf` the 8 GB file peaks at 7,657 MiB on an RTX 3070 at a 204,640-token fill, under the 7,692 MiB headless line). Headless 12dense at the full 262,144 tokens is tested on an RTX 3080 Ti 12 GB: a 262,142-token fill completed with 11,642 MiB peak (500 MiB margin line 11,788), 1,009 prompt tokens/s and 70.8 writing tokens/s at a 100K prompt. Fitting is on: the dynamic microbatch ladder remains enabled, and fitting may reduce a preset context to honor the margin. An explicit `-c`, `-fitt`, or `-fit` wins in either order. Startup reports the chosen context. Small cards still support one user only; multi-user support is future work. Since v0.7.2.1, 8dense keeps the RAM and disk prompt cache at their defaults (RAM sized from host memory, disk up to 16 GiB in `~/.cache/llamampere/prompt-cache`) and turns on `--warm-prefill`; `--cache-ram 0`, `--no-cache-disk` and `--no-warm-prefill` turn them off. 10dense and 12dense still start with the prompt cache off.
+Checked with the repeatable settings, comparing token IDs and logprobs, on 5 prompts (three short, one of 20,600 tokens, one of 86,000 tokens):
 
-Card profiles target dense Swift 1.5 Qwen 27B. All four set sampler defaults to temperature 1.0, top-k 20, top-p 0.95, and min-p 0; explicit CLI flags and per-request sampler fields override them. All four profiles keep mb-MTP on with MTP; `--no-spec-mb-mtp` turns it off. Choose the matching model file and use one profile. The 24 GB file (P76 AI4, 14.4 GB) is [qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4.gguf](https://huggingface.co/jakeatx/qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4).
+- One card: branch = stock `main` on all 5 prompts.
+- 3 cards = stock `main` on one card on all 5 prompts (logprob difference 0.00000) when both sides read the prompt in the same chunk size: `-ub 256` on both, and `LLAMA_B1=0 LLAMA_B1_LAYER_RESERVE=0` on the one card. At default settings the short prompts are identical and the long ones differ, because one card uses B1 prefill and smaller chunks.
+- 3 cards repeat exactly over 2 passes on each of 2 server starts.
+- 2 cards: 2 passes identical on all 5 prompts; equal to one card on the short prompts.
+- Drafter off, adaptive draft depth, `-ts 15,16,17`, `-ts 18,16,14`: identical on the short prompts.
+- AI4 on 3 cards = stock `main` with AI4 on one card, on the short prompts.
 
-```bash
-llama-server --preset 24dense -m /path/to/qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4.gguf
-llama-server --preset 24dense -m /path/to/qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4.gguf -np 3 -c 352256 --slot-ctx 262144,0,0
-llama-server --preset 12dense -m /path/to/L0.gguf
-llama-server --preset 12dense headless -m /path/to/L0.gguf   # no display on the card: full 262,144 context
-llama-server --preset 10dense -m /path/to/public-AI2.gguf
-llama-server --preset 8dense -m /path/to/qwen3.8-27b-Swift1.5-Uncensored-ATX-AI2-8GB.gguf   # mtp-dm.gguf + LSA map in the same folder
-```
+## The side-stream fault
 
-**PCIe x16 for deep context on 8, 10 and 12 GB cards.** These presets keep part of the context in host memory and read it over PCIe while writing, so writing speed at long prompts depends on the host's PCIe link. Measured: an RTX 3080 10 GB (`10dense headless`) wrote 48.6 tokens/s at a 189,054-token prompt in a PCIe 4.0 x16 host and 34.4 at 170,000 in a PCIe 4.0 x8 host; an RTX 3080 Ti 12 GB (`12dense headless`, same prompts and output in both hosts) wrote 47.4 at 192,857 in a PCIe 4.0 x16 host and 27.8 in a PCIe 3.0 x16 host with an older Xeon. Use a full-width PCIe 4.0 x16 slot for deep context; on x8 or PCIe 3.0 hosts expect roughly 28 to 36 tokens/s near 170K to 190K tokens.
+While building the first version I found a memory lifetime fault in the CUDA side-stream code: with a layer split, a card's copy of a graph input (the positions) could be reused before the side stream had finished reading it, and the output then changed from run to run with the drafter on. Upstream `main` contains the fix since #147 (`ggml_cuda_side_input_needs_keep` in `ggml-cuda.cu`, off switch `GGML_CUDA_SIDE_INPUT_KEEP=0`), so this branch no longer carries one. On this base the branch repeated 5 of 5 passes even with the switch off, so I can no longer show the fault here; on the v0.7.2 base it showed in 4 of 4 later passes.
 
-Bare names work too: `llama-server 24dense -m MODEL`. `llama-cli -p TEXT` still takes a prompt; the server does not accept `-p`. Explicit flags override profile values in either order. Card profiles override config.ini defaults; environment values and CLI flags override the card profile. For adaptive MTP, lowering the maximum draft depth also lowers the profile's minimum depth unless you set both. Raising the minimum also raises the profile's maximum unless you set both. Changing a K/V cache type or SJ body type drops the profile's related KV/LSA defaults; supply the full cache configuration you want. A smaller batch caps the default microbatch. Profiles do not download models. Place `lsa-qwen38-27b-d2048.gguf` beside the 8/10/12 GB model, or set `LLAMA_LSA_MAP` / `--attn-sparse-map` to its path. 8dense also needs `mtp-dm.gguf` (127 MB MTP drafter) beside the model; startup stops and names the path if it is missing. Set `LLAMA_MODEL_OVERLAY_PATCH=` (empty) with `-c 114688` to use the model file's own MTP layer instead. Shell environment values override profile environment defaults. Startup prints the profile version and expanded defaults; a different model family gets a warning.
+## Known issues and limits
 
-24dense and 8dense were re-measured for v0.7.1, and 8dense again for v0.7.2.1; 10dense and 12dense keep their v0.7.0.1 measurements; see [the preset checks](PRESETS_RECHECK.md). These are not full-context fit guarantees. The 24 GB profile keeps f32 recurrent state and supports one to four slots with asymmetric context reservations; `0` gives a slot a share of the remaining pool. The 8/10/12 GB profiles require `-np 1`. TODO: multi-user for small cards (future). All four profiles enable dynamic microbatch sizing, with checks at most every 2 seconds of prompt processing and 10 seconds of decode. Set `LLAMA_DEEPCTX_LADDER=0` for static sizing. The microbatch ceilings are 2048 for 24dense with one slot (1024 with `-np 2` to `4`) and 512/512/512 for 12/10/8dense (8dense: 512 since v0.7.2.1, with `GGML_CUDA_LSA_RESIDENT_STAGE=128`); an explicit `-ub` or `LLAMA_ARG_UBATCH` overrides the ceiling. The 8 GB profile uses the accepted F2 settings: reserve 7 rows, stage strips on, CUDA graphs off, 1% buffer growth, and mean chunks on. This build includes the reserve reader. Copy defaults off; earlier 8 GB measurements used copy on, so final measurements must be repeated with copy off. Packed masks remain opt-in. Eligible window-0 paths select DSJ/RM24H automatically, with `--no-spec-draft-sjkvarn` as the opt-out; 24dense with one slot drafts with window 0, gdn-replay off and adaptive depth 3 to 7, so it selects that path; with `-np 2` to `4` it uses the multi-user values (window 4096, gdn-replay on, depth 4 to 5). Context and memory fit depend on the model and overrides.
+- **Fixed cost per request on a split.** With 2 or 3 cards a small request waits about 2.5 s before the first token: after each prompt the expert cache is re-planned and the per-card tables rebuilt. Workaround: `LLAMA_MOE_CACHE_RELEASE_PROMPT=0` (about 0.15 s). With it, short prompts are no longer token-identical to one card.
+- **Cache reserve on tight setups.** Set `GGML_CUDA_MOE_CACHE_RESERVE_MB=3072` for two cards and for AI4 (see above).
+- **AI4 prompt reading** is 8% behind stock `main` on 3 cards. Cause not found.
+- **Off on a split:** `--moe-skip`, expert swap, miss staging and the CPU split. Run with `--moe-skip off`.
+- **Long prompts on tight setups:** the prompt chunk size follows free card memory, so long prompts are comparable only at a pinned `-ub`.
+- **Log line on a split:** "MoE cache auto-size needs exactly one GPU (found 3); pass --moe-cache-mib N" at every start. From `main`, harmless here.
+- **Not run:** Linux, the project's CI, `llama-bench`. Only this one machine and CUDA architecture 86.
 
-**Build and run (v0.6.3.11, Qwen3.8 Flash-Next, Linux).** For one RTX 30-series card with enough system RAM for the model and prompt workspace. Small-card tests used a 3090 limited to 12 GB with about 90 GiB of system RAM; native 12/16 GB cards remain unmeasured, and 64 GB of system RAM is not a fit promise. Small cards use memory-bounded prompt passes; see the [hardware limits](docs/llamampere-v0.6.3.5/RELEASE_NOTES.md). The launcher keeps the tested `--fit off` setting; its own card planner still chooses the memory plan and keeps at least 5 GiB of RAM free. Automatic `--fit on` has not been measured on this file. Needs the CUDA 12 or newer toolkit (`nvcc`), CMake, git, a C++
-compiler, the `hf` download tool (`pip install -U huggingface_hub`) and 81.63 GB for the model and drafter, plus space for the build, prompt scratch and saved prompts. The launcher uses a 5 GiB free-RAM floor. This
-one paste clones or updates llamAmpere at v0.6.3.11, builds `llama-server`, downloads the model and its drafter and starts the server:
+## Tests
 
-```bash
-if [ -d llamAmpere ]; then
-  git -C llamAmpere fetch --tags --force && git -C llamAmpere checkout v0.6.3.11
-else
-  git clone -b v0.6.3.11 https://github.com/JakeATX/llamAmpere.git
-fi && cd llamAmpere && \
-cmake -S . -B build-sm86 -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DLLAMA_BUILD_BORINGSSL=ON && \
-cmake --build build-sm86 -j8 --target llama-server && \
-hf download jakeatx/qwen3.8-flash-next-Swift1.5-ATX-AI3 --include '*.gguf' --local-dir models/flash-next && \
-hf download jakeatx/Swift-1.5-Qwen3.8-Flash-Next-MTP-Drafter-GGUF mtp-Swift-Qwen3.8-Flash-Next-GSQ-RCO-Q2S-B.gguf --local-dir models/flash-next && \
-LLAMA_SERVER_BIN=build-sm86/bin/llama-server \
-FLASH_NEXT_DRAFTER=models/flash-next/mtp-Swift-Qwen3.8-Flash-Next-GSQ-RCO-Q2S-B.gguf \
-scripts/flash-next-server.sh -m models/flash-next/qwen3.8-flash-next-Swift1.5-ATX-AI3-00001-of-00002.gguf
-```
+- 100 of 129 test programs build on Windows. Their pass / fail list is the same with this branch and with stock `main` (75 pass).
+- `test-moe-cache` builds on Windows with this branch: 16 of its 37 single-case options pass, 16 fail, 5 time out, the same list on stock `main` with only that commit added.
+- `test-backend-ops` on CUDA: about 42,000 cases pass and about 100 fail on stock `main` and on the branch alike (MUL_MAT_FUSION, MOE_BANK_MIXED, MOE_BANK_MIXED_EXACT, MUL_MAT_SHARED_SRC1, INKGFFNP9); which cases fail changes from run to run. It needed a local `setenv` shim to compile with MSVC.
+- There is no new test for the layer split.
 
-To start it again later, run the last three lines from the `llamAmpere` folder. The server listens on http://127.0.0.1:8080 (OpenAI-compatible API).
+## What the commits do
 
-**Build and run (v0.7.2.1, Swift 1.5 27B, one 24 GB RTX 30-series card, Linux).** Needs the CUDA 12 or newer
-toolkit (`nvcc`), CMake, git and a C++ compiler. Get the model file for 24 GB cards first:
-[qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4.gguf](https://huggingface.co/jakeatx/qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4) (P76 AI4, 14.4 GB), for example with the `hf` tool (`pip install -U huggingface_hub`):
-`hf download jakeatx/qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4 qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4.gguf --local-dir models`. Then replace `/path/to/` below with the full path of the folder you saved it in. This one paste clones or updates llamAmpere at v0.7.2.1, builds
-`llama-server` and starts it with the 24 GB preset:
+- `cef93c186`, `9985ef1f9`: experts go to the card that runs their layer; device tables per card.
+- `b06fc8e9a`, `fe09fcaa5`, `157d3cf2c`, `f804a7fa5`: long-prompt speed on a split (experts copied on the device, full prompt chunks, large expert ops on the layer's own card, one kernel per resident tensor).
+- `3257ff945`, `1f270574e`, `0d97f3eb9`: tight card memory (smaller prompt chunks instead of a failed request or a loan from the expert cache, tensors that are only partly on a card).
+- `ca3b0dfde`: fixes "overlapping host registration rejected" errors when some experts stay in host memory.
+- `3864678be`: a draft context never gets pipeline parallelism, so the drafter works on a split.
+- `4296a5939`: `test-moe-cache` builds on Windows.
 
-```bash
-if [ -d llamAmpere ]; then
-  git -C llamAmpere fetch --tags --force && git -C llamAmpere checkout v0.7.2.1
-else
-  git clone -b v0.7.2.1 https://github.com/JakeATX/llamAmpere.git
-fi && cd llamAmpere && \
-cmake -S . -B build-sm86 -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DLLAMA_BUILD_BORINGSSL=ON && \
-cmake --build build-sm86 -j8 --target llama-server && \
-./build-sm86/bin/llama-server --preset 24dense -m /path/to/qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4.gguf
-```
+## Earlier results on v0.6.4 (`multi-gpu-device-tables`)
 
-The preset sets the context, cache types, MTP drafting and the microbatch ladder; do not add `-b` or `-ub`.
-For 12, 10 and 8 GB cards, swap in the matching preset and model file from **Quick start: pick your card**.
+Same machine and benchmark, measured 2026-11-15 to 2026-11-18. v0.6.4 has no answer reserve.
 
-The server listens on http://127.0.0.1:8080 (OpenAI-compatible API). Add `--no-spec-mb-mtp` for exact drafting.
-To use the IQ4_XS-M file (15.6 GB, also runs in mainline llama.cpp; not re-measured with the v0.7.1 preset) instead,
-replace `-m /path/to/qwen3.8-27b-Swift1.5-Uncensored-ATX-AI4.gguf` with
-`--hf-repo jakeatx/ATX-Swift-1.5-Qwen3.8-27B-Uncensored-IQ4_XS-M-GGUF --hf-file ATX-Swift-1.5-Qwen3.8-27B-Uncensored-IQ4_XS-M.gguf`.
+| Setup | Writing tok/s | Prompt tok/s |
+|---|---|---|
+| v0.6.4 as shipped, 3 cards visible (1 run) | 0.7 | 213 |
+| v0.6.4, one card, upstream flags | 72.0 | 2,299 |
+| Branch, one card, upstream flags | 71.8 | 2,289 |
+| Branch, 3 cards, `--moe-skip off` | 103.5 | 2,143 |
+| Branch, 2 cards, `--moe-skip off` | 97.9 | 1,345 |
+| Branch, 3 cards, AI4 file, `--moe-skip off` | 91.5 | 1,605 |
 
-## Headline results
+---
 
-Numbers for this release (Swift 1.5 27B, v0.6 against v0.5) are in the [v0.6 release notes](docs/llamampere-v0.6/RELEASE_NOTES.md).
-
-## Links
-
-- Release notes: [v0.7.2.1](docs/llamampere-v0.7.2.1/RELEASE_NOTES.md), [v0.7.2](docs/llamampere-v0.7.2/RELEASE_NOTES.md), [v0.7.1](docs/llamampere-v0.7.1/RELEASE_NOTES.md), [v0.7.0.1](docs/llamampere-v0.7.0.1/RELEASE_NOTES.md), [v0.7](docs/llamampere-v0.7/RELEASE_NOTES.md), [v0.6.4](docs/llamampere-v0.6.4/RELEASE_NOTES.md), [v0.6.3.11](docs/llamampere-v0.6.3.11/RELEASE_NOTES.md), [v0.6.3.10](docs/llamampere-v0.6.3.10/RELEASE_NOTES.md), [v0.6.3.9](docs/llamampere-v0.6.3.9/RELEASE_NOTES.md), [v0.6.3.8](docs/llamampere-v0.6.3.8/RELEASE_NOTES.md), [v0.6.3.6](docs/llamampere-v0.6.3.6/RELEASE_NOTES.md), [v0.6.3.5](docs/llamampere-v0.6.3.5/RELEASE_NOTES.md), [v0.6.3.3](docs/llamampere-v0.6.3.3/RELEASE_NOTES.md), [v0.6.3.2](docs/llamampere-v0.6.3.2/RELEASE_NOTES.md), [v0.6.3.1](docs/llamampere-v0.6.3.1/RELEASE_NOTES.md), [v0.6.3](docs/llamampere-v0.6.3/RELEASE_NOTES.md), [v0.6.2](docs/llamampere-v0.6.2/RELEASE_NOTES.md), [v0.6.1](docs/llamampere-v0.6.1/RELEASE_NOTES.md), [v0.6](docs/llamampere-v0.6/RELEASE_NOTES.md), [v0.5](docs/llamampere-v0.5/RELEASE_NOTES.md), [v0.4](docs/llamampere-v0.4/RELEASE_NOTES.md), [v0.3.1](docs/llamampere-v0.3.1/RELEASE_NOTES.md); recommended settings for each card size: [v0.5 RECOMMENDED.md](docs/llamampere-v0.5/RECOMMENDED.md)
-- Models: [huggingface.co/jakeatx](https://huggingface.co/jakeatx), [Qwen3.8 Flash-Next collection](https://huggingface.co/collections/jakeatx/qwen38-flash-next-6ae148b9e743c8905b00c70d)
-- Background: [QWEN_AMPERE.md](QWEN_AMPERE.md), [write-up](docs/llamampere-v0.3/ARTICLE.md), flags in [docs/speculative.md](docs/speculative.md) and [docs/KV-cache-quantization.md](docs/KV-cache-quantization.md)
-- SJ-KVaRN paper: [paper](https://huggingface.co/spaces/jakeatx/sj-kvarn-paper), codec [JakeATX/sj-kvarn-codec](https://github.com/JakeATX/sj-kvarn-codec) (MIT)
-- Upstream llama.cpp README (quick start, backends, docs index): [docs/llama.cpp-upstream-README.md](docs/llama.cpp-upstream-README.md)
-
-## License and credits
-
-llamAmpere is MIT licensed (see [LICENSE](LICENSE)) and is based on mainline [llama.cpp](https://github.com/ggml-org/llama.cpp) by the ggml authors. It includes TheTom's TurboQuant KV-cache work and contributions from that fork. Original authors and license headers are retained. It is the successor of [llama-cpp-qwen-ampere](https://github.com/JakeATX/llama-cpp-qwen-ampere). See [CREDITS.md](CREDITS.md) for contribution links. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
-
-Our attention selector is derived from Distilled Latent Sparse Attention (D-LSA), introduced by Ales Kubicek and colleagues in [Latent Sparse Attention: Towards Subquadratic Ultra-Long Context Attention](https://arxiv.org/abs/2610.42147v2). The paper projects queries and keys into a learned index space, groups keys by similarity, searches group summaries, and applies attention to the selected original keys plus a local window and sink tokens. We use the authors' [released Qwen d2048 projection map](https://github.com/Prefrontal-AI/latent-sparse-attention/releases/tag/d-lsa-weights-v1). Our implementation adapts this approach with fixed blocks of 128 or 16 tokens, finer selection, and host KV offload; these are our adaptations, rather than a reproduction of the paper's semantic clustering or tree search. Attention on selected keys uses the stored KV representation; selection, KV quantization, and compensation still introduce approximation. The map's actual index width is 64; d2048 is its release name.
-
-See the [published evaluation](https://huggingface.co/datasets/jakeatx/long-context-lsa-qsa-evaluation) and [measured quality and limits](docs/KV-cache-quantization.md#lsa-attribution-and-measured-quality).
-
-Third-party libraries (from upstream llama.cpp):
-
-
-- [yhirose/cpp-httplib](https://github.com/yhirose/cpp-httplib) - Single-header HTTP server, used by `llama-server` - MIT license
-- [nothings/stb](https://github.com/nothings/stb) - Single-header image format decoder, used by multimodal subsystem - Public domain
-- [nlohmann/json](https://github.com/nlohmann/json) - Single-header JSON library, used by various tools/examples - MIT License
-- [mackron/miniaudio](https://github.com/mackron/miniaudio) - Single-header audio format decoder, used by multimodal subsystem - Public domain
-- [sheredom/subprocess.h](https://github.com/sheredom/subprocess.h) - Single-header process launching solution for C and C++ - Public domain
+Drafted with Claude Code. Measurements were made on my machine between 2026-11-15 and 2026-11-30.
