@@ -22,7 +22,7 @@ Flash-Next's device expert tables work on one card only. This branch makes them 
 What that buys depends on whether the whole model fits on the cards:
 
 - **It does not fit** (AI3 on two 24 GB cards): stock `main` runs on host experts and writes under 1 token/s. This branch writes about 88.
-- **It fits** (AI3 or AI4 on three 24 GB cards): stock `main` places everything on the cards itself. This branch writes 13 to 18% faster and loads in about half the time. It reads the prompt 15% faster for AI3 and 8% slower for AI4.
+- **It fits** (AI3 or AI4 on three 24 GB cards): stock `main` places everything on the cards itself. This branch writes 13 to 18% faster and loads in about half the time. It reads the prompt 15% faster for AI3. For AI4 the reported prompt speed is 8% lower, but the read itself is not slower: the branch rebuilds its expert cache after the read and the server counts that time as prompt time (see "Known issues and limits").
 
 ## How it works
 
@@ -131,7 +131,7 @@ While building the first version I found a memory lifetime fault in the CUDA sid
 
 - **Fixed cost per request on a split.** With 2 or 3 cards a small request waits about 2.5 s before the first token: after each prompt the expert cache is re-planned and the per-card tables rebuilt. Workaround: `LLAMA_MOE_CACHE_RELEASE_PROMPT=0` (about 0.15 s). With it, short prompts are no longer token-identical to one card.
 - **Cache reserve on tight setups.** Set `GGML_CUDA_MOE_CACHE_RESERVE_MB=3072` for two cards and for AI4 (see above).
-- **AI4 prompt reading** is 8% behind stock `main` on 3 cards. Cause not found.
+- **AI4 prompt speed on 3 cards** is reported 8% below stock `main` (1,513 against 1,644 tokens/s). The read itself is about 4% faster than stock (47.5 to 48 s against 49.7 to 50.5 s for the 86K prompt). The server's prompt time runs up to the first written token, so it also counts the fixed cost above, which is larger for AI4: about 6 s (cache restore 2 s, re-plan 0.5 s, cache warm 3 to 3.5 s, device tables 0.4 s). Stock has all experts on the cards and no cache to rebuild. Effect: the first token comes about 4 s later than on stock, then the branch writes faster. A whole request (86K prompt, 1,024 tokens written) takes the same time on both: 66.7 and 70.1 s against 67.8 and 69.5 s. The first request after a start is slower (76.9 s against 69.3 s; the cache restore takes 6 s there). For AI3 the same work is about 2.2 s and the read is 19% faster, so it does not show. `LLAMA_MOE_CACHE_RELEASE_PROMPT=0` does not help for AI4 with a long prompt: the reported prompt speed equals stock (1,639 to 1,659), but the rebuild then runs after the first token, writing falls to 45 to 50 tokens/s and the whole request takes 73 to 75 s.
 - **Off on a split:** `--moe-skip`, expert swap, miss staging and the CPU split. Run with `--moe-skip off`.
 - **Long prompts on tight setups:** the prompt chunk size follows free card memory, so long prompts are comparable only at a pinned `-ub`.
 - **Log line on a split:** "MoE cache auto-size needs exactly one GPU (found 3); pass --moe-cache-mib N" at every start. From `main`, harmless here.
